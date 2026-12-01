@@ -1,0 +1,11 @@
+;; co.fwoar/markdown — a Markdown engine: CommonMark, and a protocol by which a dialect is
+;; built out of constructs (GitHub's are in co.fwoar.markdown.gfm). Portable (.cljc); what a
+;; line or a span looks like is a co.fwoar/peg grammar, with no regular expressions.
+;;
+;; test/spec/ holds the CommonMark and GFM specifications' examples; run the tests from this
+;; directory or from a project that has it on its classpath.
+{:paths ["src"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.0"}
+        co.fwoar/peg {:local/root "../peg"}}
+ :aliases {:test {:extra-paths ["test"]
+                  :extra-deps {org.clojure/data.json {:mvn/version "2.5.1"}}}}}

@@ -1,0 +1,14 @@
+;; The specification examples co.fwoar.markdown does not pass yet, by example number
+;; (libs/markdown/test/co/fwoar/markdown_spec_test.cljc). The test fails when an example outside these
+;; lists fails, and when a listed one passes: then take it off the list.
+;;
+;; CommonMark: entity and numeric character references are kept as written, not
+;; decoded (25-40, 503, 506); a link reference definition is one line, at the start
+;; of a block, outside containers (193-218); a link's text may not hold another link
+;; only by the simple rule (518-541); a tab inside a container keeps its width only
+;; at the line's start (5, 6).
+;;
+;; GFM: 23-25 are cmark-gfm's footnotes, whose HTML differs from this wiki's
+;; (wiki.markdown.wiki); the rest are autolink and task-list details.
+{:commonmark [5 6 25 26 27 28 30 32 33 34 37 38 39 40 193 194 195 196 198 208 214 217 218 503 506 518 519 520 524 526 532 533 536 538 540 541 549 550]
+ :gfm [19 20 23 24 25 279 280 626]}
