@@ -9,6 +9,6 @@
         ;; (an application that keeps both in its own tree names them itself, by path:
         ;; a dependency it names takes this one's place)
         co.fwoar/peg {:git/url "https://github.com/fiddlerwoaroof/co-fwoar-peg"
-                      :git/sha "7635d5b5944f8b9838ceff370fa19004da33a20a"}}
+                      :git/sha "13eef9060235b03ecc6c520311b9feca1c1074cf"}}
  :aliases {:test {:extra-paths ["test"]
                   :extra-deps {org.clojure/data.json {:mvn/version "2.5.1"}}}}}
