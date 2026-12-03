@@ -939,10 +939,32 @@
 
 ;; ------------------------------------------------------------------- drawing
 
+(defn- with-attributes
+  "HTML that begins with an element, with more attributes on that element (after
+  its name): `attrs` is [[name value] ...]. HTML that does not begin with one —
+  text, a node drawn as its children — is left as it is."
+  [html attrs]
+  (let [n (count html)]
+    (if (and (seq attrs) (> n 1) (= \< (nth html 0)) (not (#{\/ \! \?} (nth html 1))))
+      (let [end (loop [i 1] (if (and (< i n) (not (#{\space \> \/ \newline \tab} (nth html i)))) (recur (inc i)) i))]
+        (str (subs html 0 end)
+             (apply str (for [[k v] attrs :when (some? v)] (str " " k "=\"" (esc (str v)) "\"")))
+             (subs html end)))
+      html)))
+
 (defn children-html
-  "Nodes as HTML, one after another."
+  "Nodes as HTML, one after another. A node the drawing's `:attributes` (fn
+  [opts node] -> [[name value] ...] or nil) gives attributes has them on the
+  element it is drawn as (its outermost): how an application makes a node more
+  than markup — a presentation of what it stands for."
   [opts nodes]
-  (apply str (map (fn [n] (if (string? n) (esc n) (draw opts n))) nodes)))
+  (let [more (:attributes opts)]
+    (apply str (map (fn [n]
+                      (cond
+                        (string? n) (esc n)
+                        more        (with-attributes (draw opts n) (more opts n))
+                        :else       (draw opts n)))
+                    nodes))))
 
 (defn text-of
   "A node's text, without markup."
@@ -994,7 +1016,7 @@
                      (if (:tight attrs)
                        (apply str (map-indexed
                                    (fn [i b]
-                                     (let [h (draw (assoc opts :tight? true) b)]
+                                     (let [h (children-html (assoc opts :tight? true) [b])]
                                        ;; a block after bare text begins on its own line
                                        (if (and (pos? i) (not= :p (first b))) (str "\n" h) h)))
                                    blocks))
@@ -1021,7 +1043,8 @@
 (defn html
   "A tree as HTML: its blocks, then whatever its dialect's :finish constructs
   append. opts are the drawing's own (see each construct): :heading-id (fn
-  [node] -> id), :raw-filter (fn [html] -> html)."
+  [node] -> id), :raw-filter (fn [html] -> html), :attributes (fn [opts node] ->
+  [[name value] ...]: more attributes on the element a node is drawn as)."
   ([tree] (html tree nil))
   ([tree opts]
    (let [[_ {:keys [finish languages]} & blocks] tree
