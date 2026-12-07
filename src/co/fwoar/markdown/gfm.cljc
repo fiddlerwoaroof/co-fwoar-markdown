@@ -152,6 +152,8 @@
   (or (nil? prev) (md/space? prev) (str/includes? "*_~(" (str prev))))
 
 (defmethod md/starts :bare-url [_] "hfwHFW")
+;; (as `link-start?`: the engine does not try the method elsewhere)
+(defmethod md/after :bare-url [_] {:only " \t\n\r\u00a0*_~("})
 (defmethod md/inline :bare-url [_ s i ctx]
   (when (and (not (:in-link? ctx)) (link-start? (when (pos? i) (nth s (dec i)))))
     (when-let [{:keys [end]} (peg/match grammar :bare-url s i)]
@@ -166,6 +168,8 @@
           [(+ i (count url)) [:a {:href (md/encode-url (if www? (str "http://" url) url))} url]])))))
 
 (defmethod md/starts :bare-email [_] "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+;; (as :email-stop, which the method asks of the grammar: not inside a word)
+(defmethod md/after :bare-email [_] {:not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+@/:-"})
 (defmethod md/inline :bare-email [_ s i ctx]
   (when (and (not (:in-link? ctx))
              (let [prev (when (pos? i) (nth s (dec i)))]

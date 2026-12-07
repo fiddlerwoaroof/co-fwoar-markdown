@@ -30,6 +30,8 @@
                  delimiter run {:d char :n count :open? :close? :rule kind}
     starts       (kind) -> the characters such an inline can begin with, as a
                  string (default nil: any — the method is then tried everywhere)
+    after        (kind) -> the characters such an inline may directly follow
+                 ({:only chars}) or may not ({:not chars}); default nil: any
     pair         (rule opener closer) -> {:use n :tag t} when two delimiter runs
                  make a node (emphasis; strikethrough), else nil
     prepare      (kind state) -> state: a pass over the document's lines before
@@ -71,6 +73,7 @@
     (def interrupts? nil)
     (def inline nil)
     (def starts nil)
+    (def after nil)
     (def pair nil)
     (def prepare nil)
     (def complete nil)
@@ -110,6 +113,16 @@
   the method is then tried everywhere, which is slow. Dispatches on the kind."
   identity)
 (defmethod starts :default [_] nil)
+
+(defmulti after
+  "Where an inline of this kind may stand, by the character before it: nil (the
+  default) — after anything; {:only \"chars\"} — only after one of these
+  characters, or at the start of the text; {:not \"chars\"} — after any character
+  but these (and at the start). Its `inline` method is not tried elsewhere, so a
+  kind that begins with a letter (an address written bare) costs nothing inside
+  a word. Dispatches on the kind."
+  identity)
+(defmethod after :default [_] nil)
 
 (defmulti pair
   "Do two delimiter runs of this rule, an opener and a closer, make a node? ->
@@ -188,78 +201,101 @@
 
 ;; ------------------------------------------------------------------ helpers
 
+;; A text is read by its UTF-16 units, as numbers: a character taken out of a
+;; string to be compared is, in JavaScript, a string made and a comparison of
+;; strings — at every character of every page.
+
+(defn- code
+  "The UTF-16 unit at index i of a string."
+  [s i]
+  #?(:clj (int (.charAt ^String s (int i))) :cljs (.charCodeAt s i)))
+
+(defn- len
+  "How many UTF-16 units a string holds."
+  [s]
+  #?(:clj (.length ^String s) :cljs (.-length s)))
+
+(defn- blank-code? "A space or a tab." [c] (or (== c 32) (== c 9)))
+(defn- ws-code? "A space, a tab, a line end or a form feed." [c]
+  (or (== c 32) (== c 9) (== c 10) (== c 13) (== c 12)))
+
 (defn indent-of
   "The width of a line's leading whitespace (a tab counts to the next multiple of 4)."
   [line]
-  (loop [i 0 w 0]
-    (if (< i (count line))
-      (let [c (nth line i)]
-        (cond (= c \space) (recur (inc i) (inc w))
-              (= c \tab)   (recur (inc i) (+ w (- 4 (mod w 4))))
-              :else w))
-      w)))
+  (let [line (str line) n (len line)]
+    (loop [i 0 w 0]
+      (if (< i n)
+        (let [c (code line i)]
+          (cond (== c 32) (recur (inc i) (inc w))
+                (== c 9)  (recur (inc i) (+ w (- 4 (mod w 4))))
+                :else w))
+        w))))
 
 (defn strip-indent
   "The line with up to `n` columns of leading whitespace removed."
   [line n]
-  (loop [i 0 w 0]
-    (if (and (< i (count line)) (< w n))
-      (let [c (nth line i)]
-        (cond (= c \space) (recur (inc i) (inc w))
-              (= c \tab)   (let [w2 (+ w (- 4 (mod w 4)))]
-                             (if (> w2 n)
-                               (str (apply str (repeat (- w2 n) " ")) (subs line (inc i)))
-                               (recur (inc i) w2)))
-              :else (subs line i)))
-      (subs line i))))
-
-(defn- ws? [c] (or (= c \space) (= c \tab) (= c \newline) (= c \return) (= c \formfeed)))
+  (let [line (str line) size (len line)]
+    (loop [i 0 w 0]
+      (if (and (< i size) (< w n))
+        (let [c (code line i)]
+          (cond (== c 32) (recur (inc i) (inc w))
+                (== c 9)  (let [w2 (+ w (- 4 (mod w 4)))]
+                            (if (> w2 n)
+                              (str (apply str (repeat (- w2 n) " ")) (subs line (inc i)))
+                              (recur (inc i) w2)))
+                :else (subs line i)))
+        (subs line i)))))
 
 (defn trim
   "A string without leading and trailing whitespace — spaces, tabs and line
   ends only: clojure.string/trim also takes a non-breaking space in JavaScript
   and not on the JVM."
   [s]
-  (let [s (str s) n (count s)
-        a (loop [i 0] (if (and (< i n) (ws? (nth s i))) (recur (inc i)) i))
-        b (loop [j n] (if (and (> j a) (ws? (nth s (dec j)))) (recur (dec j)) j))]
-    (subs s a b)))
+  (let [s (str s) n (len s)
+        a (loop [i 0] (if (and (< i n) (ws-code? (code s i))) (recur (inc i)) i))
+        b (loop [j n] (if (and (> j a) (ws-code? (code s (dec j)))) (recur (dec j)) j))]
+    (if (and (zero? a) (== b n)) s (subs s a b))))
 
 (defn triml
   "`trim`, at the start only."
   [s]
-  (let [s (str s) n (count s)]
-    (subs s (loop [i 0] (if (and (< i n) (ws? (nth s i))) (recur (inc i)) i)))))
+  (let [s (str s) n (len s)
+        a (loop [i 0] (if (and (< i n) (ws-code? (code s i))) (recur (inc i)) i))]
+    (if (zero? a) s (subs s a))))
 
 (defn trimr-blanks
   "A string without the spaces and tabs at its end."
   [s]
-  (let [s (str s)]
-    (subs s 0 (loop [j (count s)]
-                (if (and (pos? j) (let [c (nth s (dec j))] (or (= c \space) (= c \tab)))) (recur (dec j)) j)))))
+  (let [s (str s) n (len s)
+        b (loop [j n] (if (and (pos? j) (blank-code? (code s (dec j)))) (recur (dec j)) j))]
+    (if (== b n) s (subs s 0 b))))
 
-(defn blank? [line] (every? #(or (= % \space) (= % \tab)) line))
+(defn blank?
+  "Is the line nothing but spaces and tabs?"
+  [line]
+  (let [line (str line) n (len line)]
+    (loop [i 0] (cond (>= i n) true (blank-code? (code line i)) (recur (inc i)) :else false))))
 
 (defn first-word
   "A text up to its first whitespace."
   [s]
-  (let [s (str s) n (count s)]
-    (subs s 0 (loop [i 0] (if (and (< i n) (not (ws? (nth s i)))) (recur (inc i)) i)))))
+  (let [s (str s) n (len s)]
+    (subs s 0 (loop [i 0] (if (and (< i n) (not (ws-code? (code s i)))) (recur (inc i)) i)))))
 
 (defn split-lines
   "A text as its lines: a line ends at a line feed, a carriage return, or the two
   together; the text after the last line ending is a line too (an empty one, if
   there is none)."
   [text]
-  (let [s (str text) n (count s)]
-    (loop [i 0 from 0 out []]
+  (let [s (str text) n (len s)]
+    (loop [i 0 from 0 out (transient [])]
       (if (>= i n)
-        (conj out (subs s from))
-        (let [c (nth s i)]
+        (persistent! (conj! out (subs s from)))
+        (let [c (code s i)]
           (cond
-            (= c \newline) (recur (inc i) (inc i) (conj out (subs s from i)))
-            (= c \return)  (let [j (if (and (< (inc i) n) (= (nth s (inc i)) \newline)) (+ i 2) (inc i))]
-                             (recur j j (conj out (subs s from i))))
+            (== c 10) (recur (inc i) (inc i) (conj! out (subs s from i)))
+            (== c 13) (let [j (if (and (< (inc i) n) (== (code s (inc i)) 10)) (+ i 2) (inc i))]
+                        (recur j j (conj! out (subs s from i))))
             :else (recur (inc i) from out)))))))
 
 ;; ------------------------------------------------------------------ grammar
@@ -433,35 +469,61 @@
         close? (if (= c \_) (and right (or (not left) (punct? nx))) right)]
     [k {:d c :n (- k i) :open? (boolean open?) :close? (boolean close?) :rule rule}]))
 
+(defn- may-follow
+  "A kind's `after` -> (fn [s i]): may it begin at index i, given the character
+  before? nil where it may begin after anything."
+  [where]
+  (cond
+    (:only where) (let [chars (:only where)]
+                    (fn [s i] (or (zero? i) (str/includes? chars (subs s (dec i) i)))))
+    (:not where)  (let [chars (:not where)]
+                    (fn [s i] (or (zero? i) (not (str/includes? chars (subs s (dec i) i))))))
+    :else nil))
+
 (defn- kinds-at
-  "The inline kinds to try at a character, in the dialect's order (cached per parse)."
-  [ctx c]
+  "The inline kinds to try at a character (its code), in the dialect's order: an
+  array [kind may? kind may? ...], `may?` as `may-follow` makes it. Found once
+  for each character in a parse: in a table for ASCII, a map for the rest."
+  ^objects [ctx ^objects table c]
   (let [cache (:inline-cache ctx)]
-    (or (get @cache c)
-        (let [ks (filterv (fn [kind] (let [st (starts kind)] (or (nil? st) (str/includes? st (str c)))))
-                          (:inlines (:dialect ctx)))]
-          (vswap! cache assoc c ks)
+    (or (if (and table (< c 128)) (aget table c) (get @cache c))
+        (let [ch (str #?(:clj (char c) :cljs (.fromCharCode js/String c)))
+              ks (object-array
+                  (mapcat (fn [kind] [kind (may-follow (after kind))])
+                          (filter (fn [kind] (let [st (starts kind)] (or (nil? st) (str/includes? st ch))))
+                                  (:inlines (:dialect ctx)))))]
+          (if (and table (< c 128)) (aset table c ks) (vswap! cache assoc c ks))
           ks))))
 
 (defn- scan
   "Inline text as a vector of items: strings, nodes and delimiter runs."
   [s ctx]
-  (let [n (count s)]
-    (loop [i 0 text "" out []]
-      (let [flush (fn [] (if (= text "") out (conj out text)))]
-        (if (>= i n)
-          (flush)
-          (let [c (nth s i)]
-            (if (= c \newline)
-              ;; a line ending: a hard break after two spaces, else a soft one
-              (let [hard? (str/ends-with? text "  ")
-                    text  (trimr-blanks text)
-                    out   (if (= text "") out (conj out text))
-                    j     (loop [j (inc i)] (if (and (< j n) (contains? #{\space \tab} (nth s j))) (recur (inc j)) j))]
-                (recur j "" (conj out (if hard? [:br {}] [:softbreak {}]))))
-              (if-let [[j item] (some #(inline % s i ctx) (kinds-at ctx c))]
-                (recur j "" (conj (flush) item))
-                (recur (inc i) (str text c) out)))))))))
+  (let [n (len s)
+        ^objects table (:inline-table ctx)]
+    ;; the text since the last item is s from `from` to i
+    (loop [i 0 from 0 out []]
+      (if (>= i n)
+        (if (< from n) (conj out (subs s from)) out)
+        (let [c (code s i)]
+          (if (== c 10)
+            ;; a line ending: a hard break after two spaces, else a soft one
+            (let [text  (subs s from i)
+                  hard? (str/ends-with? text "  ")
+                  text  (trimr-blanks text)
+                  out   (if (= text "") out (conj out text))
+                  j     (loop [j (inc i)] (if (and (< j n) (blank-code? (code s j))) (recur (inc j)) j))]
+              (recur j j (conj out (if hard? [:br {}] [:softbreak {}]))))
+            (let [^objects ks (or (when (and table (< c 128)) (aget table c)) (kinds-at ctx table c))
+                  m   (alength ks)
+                  hit (loop [k 0]
+                        (when (< k m)
+                          (let [may? (aget ks (inc k))]
+                            (or (when (or (nil? may?) (may? s i)) (inline (aget ks k) s i ctx))
+                                (recur (+ k 2))))))]
+              (if hit
+                (let [j (nth hit 0)]
+                  (recur j j (conj (if (< from i) (conj out (subs s from i)) out) (nth hit 1))))
+                (recur (inc i) from out)))))))))
 
 (defn- run-text [x] (apply str (repeat (:n x) (str (:d x)))))
 
@@ -547,8 +609,6 @@
   "The characters a URL holds as they are."
   (set "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#@!$&'()*+,;=%"))
 
-(defn- utf16 [s i] #?(:clj (int (.charAt ^String s (int i))) :cljs (.charCodeAt s i)))
-
 (defn encode-url
   "A link destination as an href: characters outside what a URL holds are
   percent-encoded (as UTF-8), existing escapes left alone."
@@ -560,8 +620,8 @@
         (if (contains? url-safe (nth s i))
           (recur (inc i) (conj out (subs s i (inc i))))
           ;; one character: two units, where it lies beyond the basic plane
-          (let [c (utf16 s i)
-                j (if (and (<= 0xD800 c 0xDBFF) (< (inc i) n) (<= 0xDC00 (utf16 s (inc i)) 0xDFFF)) (+ i 2) (inc i))
+          (let [c (code s i)
+                j (if (and (<= 0xD800 c 0xDBFF) (< (inc i) n) (<= 0xDC00 (code s (inc i)) 0xDFFF)) (+ i 2) (inc i))
                 ch (subs s i j)]
             (recur j (conj out #?(:clj (apply str (map #(format "%%%02X" (bit-and % 0xff)) (.getBytes ^String ch "UTF-8")))
                                   ;; (half a pair alone is no character: the replacement character)
@@ -596,17 +656,18 @@
   "The index of the `]` closing the bracket opened just before `from`, skipping
   nested brackets, code spans and escapes; nil if there is none."
   [s from]
-  (loop [i from depth 0]
-    (when (< i (count s))
-      (let [c (nth s i)]
-        (cond
-          (= c \\) (recur (+ i 2) depth)
-          (= c \`) (let [n (ticks-at s i)
-                         j (str/index-of s (subs s i (+ i n)) (+ i n))]
-                     (recur (if j (+ j n) (+ i n)) depth))
-          (= c \[) (recur (inc i) (inc depth))
-          (= c \]) (if (zero? depth) i (recur (inc i) (dec depth)))
-          :else (recur (inc i) depth))))))
+  (let [size (len s)]
+    (loop [i from depth 0]
+      (when (< i size)
+        (let [c (code s i)]
+          (cond
+            (== c 92) (recur (+ i 2) depth)                 ; a backslash
+            (== c 96) (let [n (ticks-at s i)                ; a backtick
+                            j (str/index-of s (subs s i (+ i n)) (+ i n))]
+                        (recur (if j (+ j n) (+ i n)) depth))
+            (== c 91) (recur (inc i) (inc depth))           ; [
+            (== c 93) (if (zero? depth) i (recur (inc i) (dec depth))) ; ]
+            :else (recur (inc i) depth)))))))
 
 (defn- bracketed
   "An image or link whose `[` is at `open`: [next-i node], or nil."
@@ -746,11 +807,25 @@
       [j (into [:blockquote {}] (:blocks (parse-blocks body ctx)))])))
 (defmethod interrupts? :quote [_ lines i _] (boolean (looks :quote (nth lines i))))
 
+(defn- list-start-of
+  "`list-start` of a line of the document being parsed: a line is asked about
+  several times running (does it interrupt the item before it, is it an item
+  of the same list, what item is it), so the last answer is kept."
+  [ctx line]
+  (if-let [kept (:list-start ctx)]
+    (let [[asked answer] @kept]
+      (if (identical? asked line)
+        answer
+        (let [answer (list-start line)]
+          (vreset! kept [line answer])
+          answer)))
+    (list-start line)))
+
 (defmethod block :list [_ lines i ctx]
-  (when-let [first-item (list-start (nth lines i))]
+  (when-let [first-item (list-start-of ctx (nth lines i))]
     (let [same? (fn [l] (and l (= (:ordered? l) (:ordered? first-item)) (= (:marker l) (:marker first-item))))]
       (loop [j i items [] loose? false]
-        (let [start (when (< j (count lines)) (list-start (nth lines j)))]
+        (let [start (when (< j (count lines)) (list-start-of ctx (nth lines j)))]
           (if-not (same? start)
             [j (into [(if (:ordered? first-item) :ol :ul)
                       (cond-> {:tight (not loose?)}
@@ -780,7 +855,7 @@
                                                   :else (fence-open l))))
                                    ;; lazy continuation of the item's last paragraph
                                    (and (not in-fence) (not (blank? (peek body)))
-                                        (not (interrupts-paragraph? lines k ctx)) (not (list-start line))
+                                        (not (interrupts-paragraph? lines k ctx)) (not (list-start-of ctx line))
                                         (not (looks :setext line))
                                         (not (fence-open (peek body))))
                                    (recur (inc k) (conj body line) in-fence)
@@ -788,12 +863,12 @@
                   {:keys [blocks gap?]} (parse-blocks body ctx)
                   ;; blank lines between this item and the next make the list loose
                   m (loop [m k] (if (and (< m (count lines)) (blank? (nth lines m))) (recur (inc m)) m))
-                  more? (and (< m (count lines)) (same? (list-start (nth lines m))))]
+                  more? (and (< m (count lines)) (same? (list-start-of ctx (nth lines m))))]
               (recur (if more? m k)
                      (conj items blocks)
                      (or loose? gap? (and more? (> m k)))))))))))
-(defmethod interrupts? :list [_ lines i _]
-  (when-let [l (list-start (nth lines i))]
+(defmethod interrupts? :list [_ lines i ctx]
+  (when-let [l (list-start-of ctx (nth lines i))]
     ;; an empty item, or an ordered one not starting at 1, does not interrupt
     (and (not (:empty? l)) (or (not (:ordered? l)) (= 1 (:start l))))))
 
@@ -929,7 +1004,9 @@
          ;; the text's final line ending does not begin another line
          lines (if (and (> (count lines) 1) (= "" (peek lines))) (pop lines) lines)
          state (reduce (fn [state kind] (prepare kind state))
-                       {:lines lines :ctx {:dialect dialect :refs {} :inline-cache (volatile! {})}}
+                       {:lines lines :ctx {:dialect dialect :refs {} :inline-cache (volatile! {})
+                                           :inline-table (object-array 128)
+                                           :list-start (volatile! [nil nil])}}
                        (:prepare dialect))
          ctx   (:ctx state)
          body  (:blocks (parse-blocks (:lines state) ctx))]

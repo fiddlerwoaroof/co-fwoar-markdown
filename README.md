@@ -66,9 +66,16 @@ you will use most:
 | `interrupts?` | may such a block end a paragraph it directly follows? |
 | `inline` | an inline of this kind begins at this position: where it ends, and its node |
 | `starts` | the characters such an inline can begin with |
+| `after` | the characters such an inline may directly follow (`{:only "…"}`), or may not (`{:not "…"}`) |
 | `draw` | a node's HTML, by its tag |
 | `text` | a node's text without markup |
 | `code-block` | HTML for a fenced block in a language the dialect turns on |
+
+`starts` and `after` are what keep a construct cheap: an `inline` method is
+tried only at a character it can begin with, standing after one it may follow.
+Give a construct that begins with a letter an `after` — an address written
+bare may not begin inside a word — or its method runs at every letter of every
+page.
 
 The whole protocol, with every method's arguments, is in the docstring of
 `co.fwoar.markdown`. `co.fwoar.markdown.gfm` is the worked example: read how
