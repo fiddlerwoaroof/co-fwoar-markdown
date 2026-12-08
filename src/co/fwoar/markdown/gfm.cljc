@@ -170,6 +170,7 @@
 (defmethod md/starts :bare-email [_] "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 ;; (as :email-stop, which the method asks of the grammar: not inside a word)
 (defmethod md/after :bare-email [_] {:not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+@/:-"})
+(defmethod md/needs :bare-email [_] "@")
 (defmethod md/inline :bare-email [_ s i ctx]
   (when (and (not (:in-link? ctx))
              (let [prev (when (pos? i) (nth s (dec i)))]

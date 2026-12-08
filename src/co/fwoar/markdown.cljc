@@ -124,6 +124,14 @@
   identity)
 (defmethod after :default [_] nil)
 
+(defmulti needs
+  "A text an inline of this kind cannot be without (an address has an \"@\"), or nil
+  (the default): its `inline` method is not tried anywhere in a text that does not
+  hold it — asked once of a text, where a kind that begins with a letter is
+  otherwise tried at every word. Dispatches on the kind."
+  identity)
+(defmethod needs :default [_] nil)
+
 (defmulti pair
   "Do two delimiter runs of this rule, an opener and a closer, make a node? ->
   {:use n :tag t}: the node's tag and how many delimiters of each run it takes
@@ -482,14 +490,15 @@
 
 (defn- kinds-at
   "The inline kinds to try at a character (its code), in the dialect's order: an
-  array [kind may? kind may? ...], `may?` as `may-follow` makes it. Found once
+  array [kind may? need kind may? need ...], `may?` as `may-follow` makes it,
+  `need` the kind's `needs`. Found once
   for each character in a parse: in a table for ASCII, a map for the rest."
   ^objects [ctx ^objects table c]
   (let [cache (:inline-cache ctx)]
     (or (if (and table (< c 128)) (aget table c) (get @cache c))
         (let [ch (str #?(:clj (char c) :cljs (.fromCharCode js/String c)))
               ks (object-array
-                  (mapcat (fn [kind] [kind (may-follow (after kind))])
+                  (mapcat (fn [kind] [kind (may-follow (after kind)) (needs kind)])
                           (filter (fn [kind] (let [st (starts kind)] (or (nil? st) (str/includes? st ch))))
                                   (:inlines (:dialect ctx)))))]
           (if (and table (< c 128)) (aset table c ks) (vswap! cache assoc c ks))
@@ -499,7 +508,17 @@
   "Inline text as a vector of items: strings, nodes and delimiter runs."
   [s ctx]
   (let [n (len s)
-        ^objects table (:inline-table ctx)]
+        ^objects table (:inline-table ctx)
+        ;; what this text lacks of what the dialect's kinds need
+        ^objects lacking (when-let [all (seq (:inline-needs ctx))]
+                           (when-let [lacked (seq (remove #(str/includes? s %) all))]
+                             (object-array lacked)))
+        lacks? (fn [need]
+                 (and lacking
+                      (loop [k 0]
+                        (cond (>= k (alength lacking)) false
+                              (= need (aget lacking k)) true
+                              :else (recur (inc k))))))]
     ;; the text since the last item is s from `from` to i
     (loop [i 0 from 0 out []]
       (if (>= i n)
@@ -517,9 +536,11 @@
                   m   (alength ks)
                   hit (loop [k 0]
                         (when (< k m)
-                          (let [may? (aget ks (inc k))]
-                            (or (when (or (nil? may?) (may? s i)) (inline (aget ks k) s i ctx))
-                                (recur (+ k 2))))))]
+                          (let [may? (aget ks (inc k)) need (aget ks (+ k 2))]
+                            (or (when (and (or (nil? need) (not (lacks? need)))
+                                           (or (nil? may?) (may? s i)))
+                                  (inline (aget ks k) s i ctx))
+                                (recur (+ k 3))))))]
               (if hit
                 (let [j (nth hit 0)]
                   (recur j j (conj (if (< from i) (conj out (subs s from i)) out) (nth hit 1))))
@@ -895,8 +916,11 @@
           [stop [:html {} (str/join "\n" (subvec lines i stop))]])))))
 (defmethod interrupts? :html-block [_ lines i _]
   ;; every kind but the last (a line that is only a tag) may interrupt a paragraph
-  (let [low (str/lower-case (nth lines i))]
-    (boolean (or (looks :html-block low) (some (fn [[start _]] (looks start low)) html-ends)))))
+  ;; (asked at every line of a paragraph: one with no "<" in it is not looked at)
+  (let [line (nth lines i)]
+    (and (str/includes? line "<")
+         (let [low (str/lower-case line)]
+           (boolean (or (looks :html-block low) (some (fn [[start _]] (looks start low)) html-ends)))))))
 
 (defmethod block :paragraph [_ lines i ctx]
   ;; a paragraph, or a setext heading: the fallback
@@ -1005,6 +1029,7 @@
          lines (if (and (> (count lines) 1) (= "" (peek lines))) (pop lines) lines)
          state (reduce (fn [state kind] (prepare kind state))
                        {:lines lines :ctx {:dialect dialect :refs {} :inline-cache (volatile! {})
+                                           :inline-needs (vec (distinct (keep needs (:inlines dialect))))
                                            :inline-table (object-array 128)
                                            :list-start (volatile! [nil nil])}}
                        (:prepare dialect))
