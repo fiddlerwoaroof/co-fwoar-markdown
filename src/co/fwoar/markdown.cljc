@@ -125,10 +125,13 @@
 (defmethod after :default [_] nil)
 
 (defmulti needs
-  "A text an inline of this kind cannot be without (an address has an \"@\"), or nil
-  (the default): its `inline` method is not tried anywhere in a text that does not
-  hold it — asked once of a text, where a kind that begins with a letter is
-  otherwise tried at every word. Dispatches on the kind."
+  "The texts an inline of this kind cannot be without (an address has an \"@\"): a
+  text, several (each of them needed), or nil (the default). Its `inline` method is
+  not tried anywhere in a text that lacks one — asked once of a text, where a kind
+  that begins with a letter is otherwise tried at every word. Say it from the
+  grammar the kind is read with (`co.fwoar.peg/needs` of its rule), which cannot
+  come apart from the rule as a text written here by hand would. Dispatches on the
+  kind."
   identity)
 (defmethod needs :default [_] nil)
 
@@ -488,17 +491,22 @@
                     (fn [s i] (or (zero? i) (not (str/includes? chars (subs s (dec i) i))))))
     :else nil))
 
+(defn- needed-by
+  "A kind's `needs`, as texts."
+  [kind]
+  (let [n (needs kind)] (cond (nil? n) [] (string? n) [n] :else (vec n))))
+
 (defn- kinds-at
   "The inline kinds to try at a character (its code), in the dialect's order: an
   array [kind may? need kind may? need ...], `may?` as `may-follow` makes it,
-  `need` the kind's `needs`. Found once
+  `need` an array of the texts the kind `needs` (or nil). Found once
   for each character in a parse: in a table for ASCII, a map for the rest."
   ^objects [ctx ^objects table c]
   (let [cache (:inline-cache ctx)]
     (or (if (and table (< c 128)) (aget table c) (get @cache c))
         (let [ch (str #?(:clj (char c) :cljs (.fromCharCode js/String c)))
               ks (object-array
-                  (mapcat (fn [kind] [kind (may-follow (after kind)) (needs kind)])
+                  (mapcat (fn [kind] [kind (may-follow (after kind)) (get (:inline-needed ctx) kind)])
                           (filter (fn [kind] (let [st (starts kind)] (or (nil? st) (str/includes? st ch))))
                                   (:inlines (:dialect ctx)))))]
           (if (and table (< c 128)) (aset table c ks) (vswap! cache assoc c ks))
@@ -509,16 +517,24 @@
   [s ctx]
   (let [n (len s)
         ^objects table (:inline-table ctx)
-        ;; what this text lacks of what the dialect's kinds need
-        ^objects lacking (when-let [all (seq (:inline-needs ctx))]
-                           (when-let [lacked (seq (remove #(str/includes? s %) all))]
-                             (object-array lacked)))
+        ;; the kinds' needs (each an array of texts) that this text does not meet:
+        ;; asked of the text once, here, and of a kind by which array is its own
+        ^objects all (:inline-need-arrays ctx)
+        ^objects unmet (when all
+                         (let [m (alength all) out (object-array m)]
+                           (dotimes [k m]
+                             (let [^objects need (aget all k)]
+                               (when (loop [j 0]
+                                       (cond (>= j (alength need)) false
+                                             (not (str/includes? s (aget need j))) true
+                                             :else (recur (inc j))))
+                                 (aset out k need))))
+                           out))
         lacks? (fn [need]
-                 (and lacking
-                      (loop [k 0]
-                        (cond (>= k (alength lacking)) false
-                              (= need (aget lacking k)) true
-                              :else (recur (inc k))))))]
+                 (loop [k 0]
+                   (cond (>= k (alength unmet)) false
+                         (identical? need (aget unmet k)) true
+                         :else (recur (inc k)))))]
     ;; the text since the last item is s from `from` to i
     (loop [i 0 from 0 out []]
       (if (>= i n)
@@ -1027,9 +1043,16 @@
    (let [lines (split-lines text)
          ;; the text's final line ending does not begin another line
          lines (if (and (> (count lines) 1) (= "" (peek lines))) (pop lines) lines)
+         ;; what each inline kind needs of a text (an array of texts), asked of the
+         ;; kinds once for a parse
+         needed (into {} (for [kind (:inlines dialect)
+                               :let [n (needed-by kind)]
+                               :when (seq n)]
+                           [kind (object-array n)]))
          state (reduce (fn [state kind] (prepare kind state))
                        {:lines lines :ctx {:dialect dialect :refs {} :inline-cache (volatile! {})
-                                           :inline-needs (vec (distinct (keep needs (:inlines dialect))))
+                                           :inline-needed needed
+                                           :inline-need-arrays (when (seq needed) (object-array (vals needed)))
                                            :inline-table (object-array 128)
                                            :list-start (volatile! [nil nil])}}
                        (:prepare dialect))

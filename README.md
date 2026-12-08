@@ -67,7 +67,7 @@ you will use most:
 | `inline` | an inline of this kind begins at this position: where it ends, and its node |
 | `starts` | the characters such an inline can begin with |
 | `after` | the characters such an inline may directly follow (`{:only "…"}`), or may not (`{:not "…"}`) |
-| `needs` | a text such an inline cannot be without (an e-mail address: `"@"`): it is not tried in a text that lacks it |
+| `needs` | the texts such an inline cannot be without: it is not tried in a text that lacks one. Say it from the kind's grammar rule (`(peg/needs grammar :bare-email)` → `["." "@"]`), not by hand |
 | `draw` | a node's HTML, by its tag |
 | `text` | a node's text without markup |
 | `code-block` | HTML for a fenced block in a language the dialect turns on |
