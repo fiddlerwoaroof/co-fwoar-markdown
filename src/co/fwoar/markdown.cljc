@@ -61,6 +61,7 @@
   expressions, so nothing here can read differently on the JVM and in
   JavaScript."
   (:require [clojure.string :as str]
+            [clojure.pprint :as pp]
             [co.fwoar.peg :as peg]))
 
 ;; ----------------------------------------------------------------- protocol
@@ -1119,19 +1120,35 @@
   (str "<h" level (when-let [id-of (:heading-id opts)] (str " id=\"" (esc (id-of node)) "\"")) ">"
        (inner-html opts node) "</h" level ">\n"))
 (defmethod draw :hr [_ _] "<hr>\n")
+
 (defn plain-code-block
   "A code block as it is by default: <pre><code>, its language as a class."
   [language code]
-  (str "<pre><code" (when (seq language) (str " class=\"language-" (esc language) "\"")) ">" (esc code) "</code></pre>\n"))
+
+  (str "<pre><code"
+       (when (seq language)
+         (str " class=\"language-" (esc language) "\""))
+       ">"
+       (esc code)
+       "</code></pre>\n"))
 
 (defmethod draw :pre [opts [_ {:keys [info]} code]]
   ;; a language the dialect turned on is drawn by its `code-block` method; all
   ;; else, and whatever a method declines, is a <pre>
   (let [language (first-word (trim (str info)))]
-    (or (when (contains? (:languages opts) language)
-          (code-block opts language code (trim (str info))))
-        (plain-code-block language code))))
-(defmethod draw :blockquote [opts node] (str "<blockquote>\n" (inner-html opts node) "</blockquote>\n"))
+    (or (when (contains? (:languages opts)
+                         language)
+          (code-block opts
+                      language
+                      code
+                      (trim (str info))))
+        (plain-code-block language
+                          code))))
+
+(defmethod draw :blockquote [opts node]
+  (str "<blockquote>\n"
+       (inner-html opts node)
+       "</blockquote>\n"))
 
 (defn- list-html [opts [tag attrs & items]]
   (str "<" (name tag) (when (and (= tag :ol) (not= 1 (:start attrs))) (str " start=\"" (:start attrs) "\"")) ">\n"
@@ -1175,5 +1192,9 @@
    (let [[_ {:keys [finish languages]} & blocks] tree
          opts (assoc opts :languages (set languages))
          opts (reduce (fn [opts kind] (drawing kind tree opts)) opts finish)]
-     (apply str (children-html opts blocks)
-            (map (fn [kind] (append kind tree opts)) finish)))))
+     (pp/cl-format nil
+                   "~a~{~@[~a~]~}"
+                   (children-html opts blocks)
+                   (map (fn [kind]
+                          (append kind tree opts))
+                        finish)))))
